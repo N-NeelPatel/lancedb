@@ -83,7 +83,11 @@ from .embeddings import (
     EmbeddingFunctionConfig,
     EmbeddingFunctionRegistry,
 )
-from .embeddings.registry import _embedding_column_pairs, _embedding_for_column
+from .embeddings.registry import (
+    _embedding_column_pairs,
+    _embedding_for_column,
+    parse_embedding_functions_metadata,
+)
 from .index import (
     BTree,
     IvfFlat,
@@ -2491,7 +2495,7 @@ def _append_vector_columns(
         metadata = _merge_metadata(schema.metadata, metadata)
     configs = {
         config["vector_column"]: config
-        for config in json.loads(metadata.get(b"embedding_functions", b"[]"))
+        for config in parse_embedding_functions_metadata(metadata)
     }
     active_functions = {
         vector_column: config
@@ -8976,7 +8980,7 @@ def _find_vector_columns(
     )
     embedding_function_columns = {
         config["vector_column"]
-        for config in json.loads(active_metadata.get(b"embedding_functions", b"[]"))
+        for config in parse_embedding_functions_metadata(active_metadata)
     }
     if target_schema is None:
         existing_fields = (

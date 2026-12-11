@@ -16,6 +16,63 @@ from .base import (
 
 _MetadataKeyT = TypeVar("_MetadataKeyT", bound=Union[bytes, str])
 
+_REQUIRED_EMBEDDING_METADATA_KEYS = (
+    "name",
+    "source_column",
+    "vector_column",
+    "model",
+)
+_MALFORMED_EMBEDDING_METADATA = "Invalid embedding_functions metadata"
+
+
+def _embedding_functions_serialized(
+    metadata: Mapping[Union[bytes, str], Union[bytes, str]],
+) -> Optional[Union[bytes, str]]:
+    return metadata.get(b"embedding_functions", metadata.get("embedding_functions"))
+
+
+def parse_embedding_functions_metadata(
+    metadata: Optional[Mapping[_MetadataKeyT, Union[bytes, str]]],
+) -> list[dict]:
+    """Parse and validate ``embedding_functions`` table metadata.
+
+    Returns an empty list when metadata is missing or has no
+    ``embedding_functions`` key. Raises :class:`ValueError` when the value is
+    present but not a JSON array of embedding configuration objects.
+    """
+    if metadata is None:
+        return []
+    lookup = cast(Mapping[Union[bytes, str], Union[bytes, str]], metadata)
+    serialized = _embedding_functions_serialized(lookup)
+    if serialized is None:
+        return []
+    return _parse_embedding_functions_serialized(serialized)
+
+
+def _parse_embedding_functions_serialized(
+    serialized: Union[bytes, str],
+) -> list[dict]:
+    if isinstance(serialized, bytes):
+        serialized = serialized.decode("utf-8")
+    try:
+        parsed = json.loads(serialized)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{_MALFORMED_EMBEDDING_METADATA}: not valid JSON") from exc
+    if not isinstance(parsed, list):
+        raise ValueError(f"{_MALFORMED_EMBEDDING_METADATA}: expected a JSON array")
+    for index, entry in enumerate(parsed):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"{_MALFORMED_EMBEDDING_METADATA}: entry {index} is not an object"
+            )
+        missing = [key for key in _REQUIRED_EMBEDDING_METADATA_KEYS if key not in entry]
+        if missing:
+            raise ValueError(
+                f"{_MALFORMED_EMBEDDING_METADATA}: entry {index} is missing "
+                f"required keys: {', '.join(missing)}"
+            )
+    return parsed
+
 
 def _embedding_column_pairs(
     metadata: Optional[Mapping[Union[bytes, str], Union[bytes, str]]],
@@ -33,13 +90,9 @@ def _embedding_column_pairs(
     if metadata is None:
         return pairs
 
-    serialized = metadata.get(
-        b"embedding_functions", metadata.get("embedding_functions")
-    )
+    serialized = _embedding_functions_serialized(metadata)
     if serialized is not None:
-        if isinstance(serialized, bytes):
-            serialized = serialized.decode("utf-8")
-        for config in json.loads(serialized):
+        for config in _parse_embedding_functions_serialized(serialized):
             add_pair(config["source_column"], config["vector_column"])
 
     serialized = metadata.get(
@@ -164,7 +217,12 @@ class EmbeddingFunctionRegistry:
             Either the alias or the class name if no alias was provided
             during registration
         """
-        return self._functions[name]
+        try:
+            return self._functions[name]
+        except KeyError as exc:
+            raise KeyError(
+                f"Embedding function {name!r} is not registered in the current process"
+            ) from exc
 
     def list_functions(self) -> list[str]:
         """List the names of registered embedding functions.
@@ -210,15 +268,7 @@ class EmbeddingFunctionRegistry:
             return {}
         # Look at both bytes and string keys, since we might use either.
         # Cast only for read-only lookup because Mapping is invariant in its key type.
-        lookup = cast(Mapping[Union[bytes, str], Union[bytes, str]], metadata)
-        serialized = lookup.get(
-            b"embedding_functions", lookup.get("embedding_functions")
-        )
-        if serialized is None:
-            return {}
-        if isinstance(serialized, bytes):
-            serialized = serialized.decode("utf-8")
-        raw_list = json.loads(serialized)
+        raw_list = parse_embedding_functions_metadata(metadata)
         return {
             obj["vector_column"]: EmbeddingFunctionConfig(
                 vector_column=obj["vector_column"],
